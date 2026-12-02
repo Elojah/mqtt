@@ -26,9 +26,11 @@ make fuzz                           # each fuzz target for FUZZ_TIME (30s)
 make bench                          # BENCH=regexp
 make benchcmp                       # main (BENCH_BASE) vs the working tree, with benchstat
 make install                        # mqttd and mqtt, in GOBIN
+make tinygo                         # tinygo-test, tinygo-run (examples, output checked), tinygo-build (Pico)
 ```
 
 `tidy`, `lint` and `test` loop over the command modules (`CMDS`) too; `go test ./...` from the root skips them.
+`make tinygo` does not: they talk over a unix socket, and TinyGo's net has no unix listener.
 
 Lint (`.golangci.yml`, modbus's) is `default: all` minus a disable list, tests included. Mind `nlreturn`,
 `paralleltest` (`t.Parallel()` first), `err113`, `godot`, `funcorder` (exported methods first), `exhaustive` (a switch
@@ -111,9 +113,11 @@ masked (`n & 0x7F`) passes, else bound it and `nolint` it. CI runs `make check` 
 - External test package only (`mqtt_test`); `export_test.go` exports `Reencode`, a packet decoded then encoded.
 - `Conn` tests run in `synctest` bubbles over `net.Pipe`: against a `Broker` (`connect`), or a raw broker spoken to in
   hex frames (`dialRaw`), which checks what goes on the wire. `TestDial` and `TestDial_TLS` use real sockets on
-  127.0.0.1:0, with a certificate made in the test, and are `//go:build !tinygo`.
+  127.0.0.1:0, with a certificate made in the test, and are `//go:build !tinygo`: TinyGo's listeners report port 0.
+  `make tinygo-test` runs the others with TinyGo.
 - Each example has an `Example()` with `// Output:`, which must not depend on scheduling: messages come in the order
-  published, and the Broker sends retained ones in their topics' order.
+  published, and the Broker sends retained ones in their topics' order. `make tinygo-run` diffs `tinygo run`'s output
+  with it.
 - The commands' tests are package `main`, as `../modbus`'s, through `run` with injected IO, over real unix sockets in
   `os.MkdirTemp` directories: `t.TempDir`'s paths, named for the test, may pass sun_path's 108 bytes. `mqttd`'s run
   against a `Broker` on 127.0.0.1:0, through a `proxy` that cuts connections for the reconnection; `mqtt`'s against a

@@ -23,5 +23,6 @@ CLAUDE.md, a protocol change comes with the packets of the specification in its 
 
 ## Long-term: operations
 
-- [ ] TinyGo, on a Pico W: the tests over `net.Pipe` already need no TCP listener.
+- [ ] TinyGo, on a Pico W: `make tinygo` runs the tests and the examples, and builds them for a Pico. Left: an example
+  module connecting through the Pico W's WiFi driver.
 - [ ] MQTT over WebSocket, for brokers reachable only through HTTP.

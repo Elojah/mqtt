@@ -8,6 +8,7 @@ An MQTT 3.1.1 client in Go, over TCP or TLS, with `context` everywhere, and a br
 - **Client**: publish at QoS 0, 1 and 2, subscribe with wildcards, wills, keepalive, each request bounded by its `ctx`
   and a timeout.
 - **Testing without a broker**: `Broker` serves clients in memory, over a listener or `net.Pipe`.
+- **TinyGo**: runs on a microcontroller, over the `net.Conn` its board's network gives `Connect`.
 - **Commands**: `mqttd` holds a broker's connection open, and `mqtt` publishes and subscribes through it, a line at a
   time, for pipelines.
 - No dependency: the standard library only.
@@ -153,6 +154,12 @@ ok 1
   stops, as `head` does, ends it, by SIGPIPE as for any command, quietly.
 - Both are modules nested in this one, with pflag, so that the library has no dependency. `mqtt` speaks the wire
   only: it does not import the library.
+
+## TinyGo
+
+The library builds and runs with TinyGo 0.45.0: `make tinygo` runs the tests and the examples with it, and builds the
+examples for a Raspberry Pi Pico: `examples/01-pubsub` takes 185 KB of flash and 10 KB of static RAM. On a board,
+`Connect` takes the `net.Conn` its network driver gives. The commands need Go.
 
 ## License
 

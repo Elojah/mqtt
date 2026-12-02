@@ -15,8 +15,16 @@ FUZZ_TIME         ?= 30s
 FUZZ_TARGETS       = .:FuzzReadPacket .:FuzzMatch .:FuzzBroker ./cmd/mqttd:FuzzUnescape
 
 # The commands, each a module nested in this one, so that the library's go.mod lists no dependency. tidy, lint and test
-# cover them too.
+# cover them too, but not TinyGo: they talk over a unix socket, and TinyGo's net has no unix listener.
 CMDS               = cmd/mqttd cmd/mqtt
+
+# The packages tinygo-test covers, the examples tinygo-run and tinygo-build cover, and the board tinygo-build targets.
+TINYGO             = tinygo
+TINYGO_TARGET     ?= pico
+TINYGO_PACKAGES    = .
+EXAMPLES           = $(patsubst %/,%,$(wildcard examples/*/))
+# Prints the lines under // Output: in an example's main_test.go, without their //.
+EXAMPLE_OUTPUT     = awk '/\/\/ Output:/ { f = 1; next } f && /^}/ { f = 0 } f { sub(/^\t\/\/ ?/, ""); print }'
 
 # For CI
 ifneq ($(wildcard ./bin/golangci-lint),)
@@ -64,6 +72,39 @@ test: ## Run tests with race detector, shuffled, with GOMAXPROCS 1 and 4, and ea
 install: ## Install the commands, mqttd and mqtt, in GOBIN
 	$(info $(M) running go install) @
 	$Q for m in $(CMDS); do $(GO) install -C $$m . || exit 1; done
+
+# TinyGo
+.PHONY: tinygo
+tinygo: tinygo-test tinygo-run tinygo-build ## Run tinygo-test, tinygo-run and tinygo-build
+
+.PHONY: tinygo-test
+tinygo-test: ## Run the tests with TinyGo, but those needing a TCP listener
+	$(info $(M) running tinygo test) @
+	$Q for p in $(TINYGO_PACKAGES); do $(TINYGO) test $$p || exit 1; done
+
+.PHONY: tinygo-run
+# An example passes if it prints its Example's output block.
+tinygo-run: ## Run each example with TinyGo, and diff what it prints with its Example's output
+	$(info $(M) running each example with tinygo run) @
+	$Q set -e; \
+	out=$$(mktemp -d); trap 'rm -rf "$$out"' EXIT; \
+	for e in $(EXAMPLES); do \
+		echo "$(M) $$e"; \
+		$(EXAMPLE_OUTPUT) $$e/main_test.go > "$$out/want"; \
+		$(TINYGO) run ./$$e > "$$out/got"; \
+		diff -u "$$out/want" "$$out/got"; \
+	done
+
+.PHONY: tinygo-build
+# -size short prints how much flash and RAM each takes.
+tinygo-build: ## Build each example with TinyGo for TINYGO_TARGET (pico), without running it
+	$(info $(M) building each example for $(TINYGO_TARGET) with tinygo build) @
+	$Q set -e; \
+	out=$$(mktemp -d); trap 'rm -rf "$$out"' EXIT; \
+	for e in $(EXAMPLES); do \
+		echo "$(M) $$e"; \
+		$(TINYGO) build -target=$(TINYGO_TARGET) -size short -o "$$out/main.elf" ./$$e; \
+	done
 
 # Fuzz
 .PHONY: fuzz
