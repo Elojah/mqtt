@@ -8,12 +8,17 @@ CLAUDE.md, a protocol change comes with the packets of the specification in its 
 ## Short-term: small, no new invariant
 
 - [ ] Fewer allocations per publish: a pool of `outgoing` and their bytes, `request`'s channel reused.
+- [ ] `mqttd --will TOPIC`: a retained will, `offline`, and `online` published on each connection, for those watching
+  the gateway.
+- [ ] `mqtt sub -0`: each payload ended with a NUL rather than a newline, for payloads holding newlines, as `xargs -0`
+  reads.
 
 ## Mid-term: more brokers and sessions
 
 - [ ] Persistent sessions (CleanSession 0): the in-flight QoS 1 and 2 messages kept across connections and resent with
   DUP, and the QoS 2 identifiers received kept until PUBREL.
-- [ ] A reconnecting `Client` over `Conn`, subscribing again after each connection.
+- [ ] A reconnecting `Client` over `Conn`, subscribing again after each connection: `mqttd`'s `session`, moved up
+  once a second user needs one.
 - [ ] MQTT 5: properties, reason codes, and subscription options (no local, retain handling).
 
 ## Long-term: operations

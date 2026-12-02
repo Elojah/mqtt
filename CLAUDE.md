@@ -10,6 +10,12 @@ dependency. Built after `../modbus`, whose layout, conventions and commands it f
 Package `mqtt`: `Conn` (`conn.go`), the packets (`packet.go`), topics (`topic.go`), `Broker` (`broker.go`), errors,
 and `bound` (`deadline.go`, `../modbus`'s). `examples/` run against a `Broker` over `net.Pipe`.
 
+Commands: `cmd/mqttd` (holds a broker's connection, serves it on a unix socket) and `cmd/mqtt` (its client, `pub` and
+`sub`, for pipelines with `../modbus`, `../alarm` and `../multicast`), each a module nested in this one, with pflag,
+and a `replace` to the working tree, so that the library's go.mod lists no dependency. Their `cli.go` and `main.go`
+follow `../modbus/cmd`'s. `mqtt` does not import the library: it speaks the wire only, and has its own copy of the
+escaping (tested on the same table as mqttd's) and of the topic checks.
+
 ## Commands
 
 ```sh
@@ -19,7 +25,10 @@ make check                          # golangci-lint + tests (-shuffle=on -cpu 1,
 make fuzz                           # each fuzz target for FUZZ_TIME (30s)
 make bench                          # BENCH=regexp
 make benchcmp                       # main (BENCH_BASE) vs the working tree, with benchstat
+make install                        # mqttd and mqtt, in GOBIN
 ```
+
+`tidy`, `lint` and `test` loop over the command modules (`CMDS`) too; `go test ./...` from the root skips them.
 
 Lint (`.golangci.yml`, modbus's) is `default: all` minus a disable list, tests included. Mind `nlreturn`,
 `paralleltest` (`t.Parallel()` first), `err113`, `godot`, `funcorder` (exported methods first), `exhaustive` (a switch
@@ -60,6 +69,30 @@ masked (`n & 0x7F`) passes, else bound it and `nolint` it. CI runs `make check` 
   publisher. A subscription's SUBACK and retained messages are queued under the session's lock, so that nothing
   published after it comes before them. RETAIN is set only on those (3.1.1, 3.3.1.3).
 
+### Commands
+
+- **The wire between `mqtt` and `mqttd` is a line each way**: `pub QOS RETAIN TOPIC PAYLOAD`, `sub QOS FILTER`, `unsub
+  FILTER`, each answered `ok [GRANTED]` or `err TEXT`, malformed ones too, in order. `msg QOS RETAIN TOPIC PAYLOAD` and
+  `drop N` come between answers, never within a line. `\\`, `\n`, `\r` escape, and `\s` in a topic or filter only.
+  mqttd's package doc is its spec; `mqtt`'s copy of the escaping must stay the same.
+- **One goroutine writes each client** (`client.write`), and `route`, called from the `Conn`'s reader, only queues:
+  a slow client holds up no one. Its messages past `--queue` are dropped and counted, then `drop N` comes before the
+  next (`TestClient_Drop`). An answer waits to be written before the next request is read (`queueAnswer`), so that
+  answers to a client not reading cannot pile up.
+- **A client is in a filter's table before its SUBSCRIBE goes**, so that the retained messages answering it reach it,
+  and every `sub` sends one, for those. Table changes, SUBSCRIBE and UNSUBSCRIBE included, are serialized (`changes`),
+  and a new connection becomes the session's only once subscribed again (`resubscribe`), so that no request goes
+  before.
+- **A retained message reaches a client only for a topic it had no message on** (`client.seen`, cleared on
+  reconnecting, pruned to the client's filters on unsubscribing; `TestDaemon_Retained`). It relies on RETAIN being set
+  only for a new subscription (3.1.1, 3.3.1.3).
+- **`mqttd` stops on a CONNACK refusal other than server unavailable** (exit 1): connecting again cannot change it.
+  Anything else is retried, 1s doubling to 1m.
+- **`mqtt sub` fails if it cannot subscribe at first**; once subscribed, mqttd going away is reported once, then it
+  subscribes again every second, silently, and exits 1 in the end.
+- **`mqtt` writes each message in one `Write`, at once.** A reader that stops kills it by SIGPIPE, as for any
+  command, or ends it with 0 when SIGPIPE is ignored (`write`, EPIPE).
+
 ## Decisions not to revert
 
 - **No dependency.**
@@ -69,6 +102,9 @@ masked (`n & 0x7F`) passes, else bound it and `nolint` it. CI runs `make check` 
 - **A `Conn` is one connection.** Reconnecting, and subscribing again, is the caller's.
 - **A request's timeout is a deadline, not a derived ctx** (`bound`), as in modbus: a timer starts only once a wait
   blocks.
+- **Reconnecting is `mqttd`'s** (`session.run`), until a second user wants it in the library: TODO.md.
+- **`mqttd` closes a connection once it read its end**: a client half-closed and one gone look the same, and one gone
+  would keep its subscriptions until a message for it failed.
 
 ## Tests
 
@@ -78,3 +114,7 @@ masked (`n & 0x7F`) passes, else bound it and `nolint` it. CI runs `make check` 
   127.0.0.1:0, with a certificate made in the test, and are `//go:build !tinygo`.
 - Each example has an `Example()` with `// Output:`, which must not depend on scheduling: messages come in the order
   published, and the Broker sends retained ones in their topics' order.
+- The commands' tests are package `main`, as `../modbus`'s, through `run` with injected IO, over real unix sockets in
+  `os.MkdirTemp` directories: `t.TempDir`'s paths, named for the test, may pass sun_path's 108 bytes. `mqttd`'s run
+  against a `Broker` on 127.0.0.1:0, through a `proxy` that cuts connections for the reconnection; `mqtt`'s against a
+  `fake` mqttd, whose reply ending in `hangUp` closes the connection.

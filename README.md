@@ -8,6 +8,8 @@ An MQTT 3.1.1 client in Go, over TCP or TLS, with `context` everywhere, and a br
 - **Client**: publish at QoS 0, 1 and 2, subscribe with wildcards, wills, keepalive, each request bounded by its `ctx`
   and a timeout.
 - **Testing without a broker**: `Broker` serves clients in memory, over a listener or `net.Pipe`.
+- **Commands**: `mqttd` holds a broker's connection open, and `mqtt` publishes and subscribes through it, a line at a
+  time, for pipelines.
 - No dependency: the standard library only.
 
 It follows [modbus](https://github.com/elojah/modbus)'s layout and conventions.
@@ -97,6 +99,60 @@ Each runs with `go run ./examples/NN-name`, against a `Broker` in process.
 | --- | --- |
 | [`01-pubsub`](examples/01-pubsub) | Wildcards, a retained message, and each QoS. |
 | [`02-will`](examples/02-will) | A will published once a connection is lost, not once closed. |
+
+## Commands
+
+`mqttd` holds a broker's connection open, and serves it to local clients on a unix socket: one connection, one client
+identifier, and the subscriptions of all its clients, made again after each reconnection. `mqtt` publishes and
+subscribes through it, so that it fits in a pipeline with [modbus](https://github.com/elojah/modbus),
+[alarm](https://github.com/elojah/alarm), which writes a line at each time of a schedule, and
+[multicast](https://github.com/elojah/multicast), which fans lines out and sums them up.
+
+```sh
+make install                                    # mqttd and mqtt, in GOBIN
+
+mqttd broker.local &                            # on port 1883, or 8883 with --tls
+# mqttd -u meter --password-file ~/.config/mqtt/password --ca ca.pem broker.example.com
+
+mqtt pub meter/power 1500                       # once
+mqtt pub -r config/x < config.json              # all of standard input, as one retained message
+mqtt sub -c 1 config/x                          # its retained value, then exit
+mqtt sub -p 'sensors/+/temperature'             # each message's topic, a space, then its payload
+# Every 2 s, a reading published, then the median of each minute, retained.
+alarm ring --every 2s | modbus read -l input 30775 | mqtt pub -l meter/power
+mqtt sub meter/power | multicast quantile -q 0.5 --interval 1m | mqtt pub -lr meter/power/median
+mqtt sub -p 'sensors/#' | multicast tee -e 'gzip > sensors.log.gz'
+```
+
+A client writes one request per line: `pub QOS RETAIN TOPIC PAYLOAD`, `sub QOS FILTER` or `unsub FILTER`. `mqttd`
+answers each with a line, in order, `ok`, then the QoS granted for `sub`, or `err` then what failed. Between answers
+come the messages matching the client's filters, `msg QOS RETAIN TOPIC PAYLOAD`, a retained one possibly before the
+`ok` of the `sub` it answers. In a topic and a payload, `\\`, `\n` and `\r` stand for a backslash, a line feed and a
+carriage return, and in a topic `\s` for a space. Anything that writes lines talks to it:
+
+```sh
+$ echo 'pub 1 0 a/b hi' | nc -NU $XDG_RUNTIME_DIR/mqtt.sock
+ok
+$ echo 'sub 1 config/#' | nc -NU $XDG_RUNTIME_DIR/mqtt.sock
+msg 0 1 config/x {"a": 1}
+ok 1
+```
+
+- `mqttd` listens on `-s PATH`, `$MQTT_SOCKET`, or `mqtt.sock` in `$XDG_RUNTIME_DIR`. Once its connection is lost, it
+  connects again, after 1 s, then twice as long each failure up to 1 min, and subscribes again; a broker refusing the
+  connection, other than as unavailable, stops it with status 1. Each request waits for the connection, then its ack,
+  at most `--timeout`, 10 s by default. The password comes from `--password-file` or `$MQTT_PASSWORD`, never the
+  command line.
+- Each client gets a message once, however many of its filters match it. A retained message goes to a client only for
+  a topic it had no message on yet, so that another client subscribing does not repeat an old value to it. A client
+  reading slower than its messages come loses those past `--queue`, 1000 by default, and is told how many: `drop N`.
+- `mqtt pub` publishes MESSAGE, all of standard input, or with `-l` each of its lines. A publish that failed is
+  reported on standard error, and makes the exit status 1. `mqtt sub` writes each payload and a newline at once; with
+  `-c N` it exits after N messages, and with `-R` skips retained ones. Once `mqttd` went away, it says so, subscribes
+  again every second until it is back, and exits with 1 in the end: messages were lost meanwhile. A reader that
+  stops, as `head` does, ends it, by SIGPIPE as for any command, quietly.
+- Both are modules nested in this one, with pflag, so that the library has no dependency. `mqtt` speaks the wire
+  only: it does not import the library.
 
 ## License
 
